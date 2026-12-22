@@ -2,25 +2,11 @@
 MODDIR=${0%/*}
 CFG=/data/adb/unityfix
 LOG=/storage/emulated/0/unityfix_log.txt
-WATCH=300   # seconds to watch the values (5 minutes)
 STEP=15     # seconds between checks
 
-sleep 60
 ####################################
 # UnityFix @modulostk [Telegram]
 ####################################
-
-# Wait (max 2 min) for the internal storage; if it never shows up the log
-# is kept in $CFG instead
-n=0
-while [ ! -d /storage/emulated/0/Android ] && [ "$n" -lt 24 ]; do
-    sleep 5
-    n=$((n + 1))
-done
-if [ ! -d /storage/emulated/0/Android ]; then
-    mkdir -p "$CFG"
-    LOG="$CFG/unityfix_log.txt"
-fi
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG" 2>/dev/null
@@ -51,8 +37,8 @@ apply_all() {
 }
 
 show_state() {
-    for f in /proc/sys/*/sched_lib_mask_force /proc/sys/*/sched_lib_name; do
-        [ -f "$f" ] && log "$1 $f = '$(cat "$f" 2>/dev/null)'"
+    for f in /proc/sys/*/sched_lib_name /proc/sys/*/sched_lib_mask_force; do
+        [ -f "$f" ] && echo "$1 $f = '$(cat "$f" 2>/dev/null)'"
     done
 }
 
@@ -76,25 +62,39 @@ check_fix() {
     done
 }
 
+# Apply first: /proc/sys is available right away, while the internal
+# storage can take minutes after boot. The game may be launched during
+# that window, so do not delay the write until the log path is ready.
+load_cfg
+BEFORE=$(show_state "Before apply:")
+apply_all
+AFTER=$(show_state "After apply:")
+
+# Wait (max 2 min) for the internal storage; if it never shows up the log
+# is kept in $CFG instead
+n=0
+while [ ! -d /storage/emulated/0/Android ] && [ "$n" -lt 24 ]; do
+    sleep 5
+    n=$((n + 1))
+done
+if [ ! -d /storage/emulated/0/Android ]; then
+    mkdir -p "$CFG"
+    LOG="$CFG/unityfix_log.txt"
+fi
+
 # New log on every boot
 : > "$LOG" 2>/dev/null
 
-load_cfg
 log "UnityFix started. Expected: mask='$MASK' libs='$LIBS'"
-show_state "Before apply:"
-apply_all
+printf '%s\n' "$BEFORE" | while IFS= read -r line; do [ -n "$line" ] && log "$line"; done
 log "Values applied"
-show_state "After apply:"
+printf '%s\n' "$AFTER" | while IFS= read -r line; do [ -n "$line" ] && log "$line"; done
 
-log "Watching for ${WATCH}s (every ${STEP}s)"
-end=$(( $(date +%s) + WATCH ))
-while [ "$(date +%s)" -lt "$end" ]; do
+# Keep watching for the whole uptime: the values are plain kernel sysctls
+# and anything could overwrite them later.
+log "Watching (every ${STEP}s)"
+while true; do
     sleep "$STEP"
     load_cfg
     check_fix
 done
-
-log "Watch finished (${WATCH}s)"
-show_state "Final:"
-
-exit 0
